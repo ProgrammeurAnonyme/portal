@@ -15,7 +15,7 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "com.portal.portal"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 37 // required by receive_sharing_intent 1.9
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

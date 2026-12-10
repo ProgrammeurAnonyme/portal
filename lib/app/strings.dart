@@ -50,6 +50,9 @@ class S {
         'cancelled' || 'cancelled_by_receiver' || 'cancelled_by_sender' => 'Transfert annulé.',
         'interrupted' => 'Transfert interrompu (connexion perdue).',
         'busy' || 'rate_limited' => 'Le destinataire est occupé. Réessayez dans un instant.',
+        'unauthenticated' => "L'autre appareil a refusé l'authentification de cet appareil.",
+        'forbidden' || 'identity_unavailable' =>
+          "L'autre appareil refuse la connexion (réseau non reconnu comme local).",
         'file_changed' => 'Le fichier a changé pendant l’envoi.',
         _ => 'Le transfert a échoué${code == null ? '' : ' ($code)'}.',
       };

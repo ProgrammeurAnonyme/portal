@@ -194,6 +194,25 @@ void main() {
     expect(b.server!.sessions.single.state, TransferState.cancelled);
   });
 
+  test('sender with a wrong clock recovers using the receiver time', () async {
+    final f = makeFile('horloge.txt', 100);
+    // Receiver clock 2 hours ahead of the sender.
+    await b.server!.stop();
+    b.server = null;
+    epB = await b.serve();
+    final skewed = PortalServer(
+      identity: idB, trustStore: TrustStore(), deviceName: () => 'B', platform: 'test',
+      receiveDirectory: () => b.inbox, consentHandler: (_) async => ConsentDecision.acceptOnce,
+      clock: () => DateTime.now().add(const Duration(hours: 2)),
+    );
+    final port = await skewed.start(address: InternetAddress.loopbackIPv4);
+    final r = await a.client.send(
+        PeerEndpoint(host: '127.0.0.1', port: port, deviceId: idB.deviceId, certificateFingerprint: idB.certificateFingerprint),
+        [LocalFile(f.path)]).done;
+    await skewed.stop();
+    expect(r.phase, OutgoingPhase.completed, reason: '${r.error} ${r.errorDetail}');
+  });
+
   group('raw protocol attacks', () {
     late HttpClient http;
     setUp(() {

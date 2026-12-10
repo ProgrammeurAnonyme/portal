@@ -42,6 +42,13 @@ void main() {
     }
   });
 
+  test('sameSubnet', () {
+    expect(sameSubnet(InternetAddress('2a01:e0a:1:2::10'), InternetAddress('2a01:e0a:1:2:abcd::1')), isTrue);
+    expect(sameSubnet(InternetAddress('2a01:e0a:1:2::10'), InternetAddress('2a01:e0a:1:3::1')), isFalse);
+    expect(sameSubnet(InternetAddress('100.64.3.4'), InternetAddress('::ffff:100.64.3.9')), isTrue);
+    expect(sameSubnet(InternetAddress('100.64.3.4'), InternetAddress('100.64.4.4')), isFalse);
+  });
+
   test('TXT announcement roundtrip and validation', () {
     final a = ServiceAnnouncement(
         deviceId: 'a' * 32, name: 'Mac de Léa', platform: 'macos', version: '1',

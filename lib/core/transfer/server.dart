@@ -61,7 +61,10 @@ class PortalServer {
     this.freeSpace,
     this.limits = const ServerLimits(),
     this.allowNonLocalPeers = false,
-  });
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
+
+  final DateTime Function() _clock;
 
   final DeviceIdentity identity;
   final TrustStore trustStore;
@@ -80,7 +83,7 @@ class PortalServer {
 
   HttpServer? _server;
   late final AuthVerifier _auth =
-      AuthVerifier(ownCertFingerprint: identity.certificateFingerprint);
+      AuthVerifier(ownCertFingerprint: identity.certificateFingerprint, clock: _clock);
   final Map<String, InboundSession> _sessions = {};
   final Map<String, Completer<void>> _decisionWaiters = {};
   final Map<String, List<DateTime>> _offerRate = {};
@@ -100,13 +103,44 @@ class PortalServer {
       ..useCertificateChainBytes(utf8.encode(identity.tlsCertificatePem))
       ..usePrivateKeyBytes(utf8.encode(identity.tlsPrivateKeyPem))
       ..minimumTlsProtocolVersion = TlsProtocolVersion.tls1_2;
-    final server = await HttpServer.bindSecure(
-        address ?? InternetAddress.anyIPv4, port, ctx);
+    // Dual-stack by default: phones often resolve peers to IPv6 first.
+    final server = address != null
+        ? await HttpServer.bindSecure(address, port, ctx)
+        : await _bindDualStack(port, ctx);
     server.idleTimeout = const Duration(seconds: 60);
     server.autoCompress = false;
     _server = server;
     server.listen(_handle, onError: (_) {});
     return server.port;
+  }
+
+  static Future<HttpServer> _bindDualStack(int port, SecurityContext ctx) async {
+    try {
+      return await HttpServer.bindSecure(InternetAddress.anyIPv6, port, ctx, v6Only: false);
+    } on SocketException {
+      return HttpServer.bindSecure(InternetAddress.anyIPv4, port, ctx);
+    }
+  }
+
+  List<InternetAddress> _ownAddresses = const [];
+  DateTime _ownAddressesAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Private/link-local addresses, plus any address on the same subnet as
+  /// one of our interfaces (/24 for IPv4, /64 for IPv6). The latter covers
+  /// home networks that hand out global IPv6 addresses.
+  Future<bool> _isAllowedPeer(InternetAddress remote) async {
+    if (isLocalAddress(remote)) return true;
+    if (DateTime.now().difference(_ownAddressesAt) > const Duration(seconds: 30)) {
+      try {
+        _ownAddresses = [
+          for (final i in await NetworkInterface.list(includeLinkLocal: false)) ...i.addresses
+        ];
+      } catch (_) {
+        _ownAddresses = const [];
+      }
+      _ownAddressesAt = DateTime.now();
+    }
+    return _ownAddresses.any((own) => sameSubnet(own, remote));
   }
 
   Future<void> stop() async {
@@ -128,7 +162,7 @@ class PortalServer {
   Future<void> _handle(HttpRequest req) async {
     try {
       final remote = req.connectionInfo?.remoteAddress;
-      if (!allowNonLocalPeers && (remote == null || !isLocalAddress(remote))) {
+      if (!allowNonLocalPeers && (remote == null || !await _isAllowedPeer(remote))) {
         throw _HttpError(403, PortalErrorCode.forbidden, 'non-local peer');
       }
       final seg = req.uri.pathSegments;
@@ -150,7 +184,12 @@ class PortalServer {
     } on _HttpError catch (e) {
       await _sendJson(req, e.status, {'error': e.code, if (e.message != null) 'message': e.message});
     } on AuthFailure catch (e) {
-      await _sendJson(req, 401, {'error': PortalErrorCode.unauthenticated, 'message': e.reason});
+      // serverTime lets a client with a wrong clock correct its offset.
+      await _sendJson(req, 401, {
+        'error': PortalErrorCode.unauthenticated,
+        'message': e.reason,
+        'serverTime': _clock().millisecondsSinceEpoch,
+      });
     } catch (e) {
       await _sendJson(req, 500, {'error': 'internal'});
     }
@@ -534,6 +573,27 @@ bool isLocalAddress(InternetAddress a) {
     return (b[0] & 0xfe) == 0xfc || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80);
   }
   return false;
+}
+
+InternetAddress _unmap(InternetAddress a) {
+  final b = a.rawAddress;
+  if (a.type == InternetAddressType.IPv6 &&
+      b.sublist(0, 10).every((x) => x == 0) && b[10] == 0xff && b[11] == 0xff) {
+    return InternetAddress.fromRawAddress(b.sublist(12));
+  }
+  return a;
+}
+
+/// Same /24 (IPv4) or /64 (IPv6) network.
+bool sameSubnet(InternetAddress a, InternetAddress b) {
+  final x = _unmap(a), y = _unmap(b);
+  if (x.type != y.type) return false;
+  final n = x.type == InternetAddressType.IPv4 ? 3 : 8;
+  final rx = x.rawAddress, ry = y.rawAddress;
+  for (var i = 0; i < n; i++) {
+    if (rx[i] != ry[i]) return false;
+  }
+  return true;
 }
 
 class _DigestSink implements Sink<crypto.Digest> {

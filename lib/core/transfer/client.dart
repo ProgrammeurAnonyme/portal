@@ -86,6 +86,7 @@ class OutgoingProgress {
     required this.currentFile,
     required this.startedAt,
     this.error,
+    this.errorDetail,
   });
 
   final OutgoingPhase phase;
@@ -94,6 +95,9 @@ class OutgoingProgress {
   final int currentFile;
   final DateTime? startedAt;
   final String? error;
+
+  /// Technical detail from the peer (e.g. "clock skew"), for diagnostics.
+  final String? errorDetail;
 
   double get fraction => totalBytes == 0 ? (phase == OutgoingPhase.completed ? 1 : 0) : bytesSent / totalBytes;
 
@@ -131,6 +135,8 @@ class PortalClient {
       ..connectionTimeout = const Duration(seconds: 5)
       ..idleTimeout = const Duration(seconds: 30)
       ..autoUncompress = false
+      // Local transfers never go through an HTTP proxy.
+      ..findProxy = ((_) => 'DIRECT')
       // Accept only the exact certificate announced by the peer.
       ..badCertificateCallback =
           (cert, host, port) => fingerprintOfDer(cert.der) == ep.certificateFingerprint;
@@ -216,6 +222,7 @@ class OutgoingTransfer {
   void start() => _run().catchError((Object e) {
         if (_done.isCompleted) return;
         if (_cancelled) return _end(OutgoingPhase.cancelled);
+        _errorDetail = e is PortalClientException ? e.message : e.toString();
         final code = e is PortalClientException
             ? e.code
             : (e is SocketException || e is HandshakeException || e is HttpException || e is TimeoutException)
@@ -295,6 +302,7 @@ class OutgoingTransfer {
       method: 'PUT',
       path: path,
       serverCertFingerprint: endpoint.certificateFingerprint,
+      now: DateTime.now().add(_clockOffset),
     );
     final req = await _http.openUrl('PUT', endpoint.uri(path));
     _activeRequest = req;
@@ -328,13 +336,26 @@ class OutgoingTransfer {
     _emit();
   }
 
-  Future<_Res> _authed(String method, String path, {List<int>? body, Map<String, String>? query}) async {
+  Future<_Res> _authed(String method, String path,
+      {List<int>? body, Map<String, String>? query, bool retried = false}) async {
+    final res = await _authedOnce(method, path, body: body, query: query);
+    // The peer's clock differs too much: adopt its time and retry once.
+    final serverTime = res.json['serverTime'];
+    if (!retried && res.status == 401 && res.json['message'] == 'clock skew' && serverTime is int) {
+      _clockOffset = DateTime.fromMillisecondsSinceEpoch(serverTime).difference(DateTime.now());
+      return _authed(method, path, body: body, query: query, retried: true);
+    }
+    return res;
+  }
+
+  Future<_Res> _authedOnce(String method, String path, {List<int>? body, Map<String, String>? query}) async {
     final headers = await buildAuthHeaders(
       identity: _client.identity,
       method: method,
       path: path,
       serverCertFingerprint: endpoint.certificateFingerprint,
       bodyHash: body == null ? '-' : sha256Hex(body),
+      now: DateTime.now().add(_clockOffset),
     );
     final req = await _http.openUrl(method, endpoint.uri(path, query));
     headers.forEach(req.headers.set);
@@ -359,7 +380,11 @@ class OutgoingTransfer {
     _emit();
   }
 
+  String? _errorDetail;
+  Duration _clockOffset = Duration.zero;
+
   OutgoingProgress _snap([String? error]) => OutgoingProgress(
+        errorDetail: error == null ? null : _errorDetail,
         phase: _phase,
         bytesSent: _sent,
         totalBytes: _total,

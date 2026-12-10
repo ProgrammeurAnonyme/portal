@@ -100,7 +100,7 @@ class _OutgoingTile extends StatelessWidget {
         OutgoingPhase.completed => 'Envoyé et vérifié · ${formatBytes(s.totalBytes)}',
         OutgoingPhase.refused => S.errorMessage(s.error ?? 'refused'),
         OutgoingPhase.cancelled => 'Annulé',
-        OutgoingPhase.failed => S.errorMessage(s.error),
+        OutgoingPhase.failed => '${S.errorMessage(s.error)}\nCode : ${s.error}${s.errorDetail == null ? '' : ' (${s.errorDetail})'}',
       };
 
   static String _fmt(Duration d) =>
